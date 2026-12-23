@@ -26,6 +26,7 @@ enum DiagnosticsLifecycleBreadcrumb: Equatable, Sendable {
     case activationPolicyTransitionDidFail(from: String, to: String, reason: DiagnosticsTransitionFailureReason)
     case statusItemCreated
     case statusItemRemoved
+    case statusItemVisibilityCheckFailed
     case settingsWindowPresented(created: Bool)
     case terminationWillBegin(presentationMode: String)
 }
@@ -182,6 +183,8 @@ enum AppLogger {
                 message = "status-item-created"
             case .statusItemRemoved:
                 message = "status-item-removed"
+            case .statusItemVisibilityCheckFailed:
+                message = "status-item-visibility-check-failed"
             case let .settingsWindowPresented(created):
                 message = "settings-window-presented state=\(created ? "created" : "reused")"
             case let .terminationWillBegin(presentationMode):

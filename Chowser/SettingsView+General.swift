@@ -173,7 +173,10 @@ extension SettingsView {
     @MainActor
     private func transitionAppMode(to mode: ChowserAppMode) {
         guard mode != browserManager.appMode else { return }
-        guard case .failure(let error) = AppDelegate.transitionAppMode(to: mode) else { return }
+        guard case .failure(let error) = AppDelegate.transitionAppMode(to: mode, offerVisibilityRecoveryAlert: true) else {
+            browserManager.hasBeenAskedAppMode = true
+            return
+        }
 
         let alert = NSAlert()
         alert.alertStyle = .critical

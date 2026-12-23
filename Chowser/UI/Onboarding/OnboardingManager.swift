@@ -176,7 +176,7 @@ final class OnboardingManager {
     }
 
     private func applySelectedAppMode(_ mode: ChowserAppMode) -> Bool {
-        guard case .failure(let error) = AppDelegate.transitionAppMode(to: mode) else { return true }
+        guard case .failure(let error) = AppDelegate.transitionAppMode(to: mode, offerVisibilityRecoveryAlert: true) else { return true }
 
         let alert = NSAlert()
         alert.alertStyle = .critical

@@ -107,7 +107,14 @@ extension SettingsView {
                         ) {
                             Button("Replay") {
                                 OnboardingManager.shared.resetOnboarding()
-                                OnboardingManager.shared.showOnboardingWindow {}
+                                OnboardingManager.shared.showOnboardingWindow {
+                                    if case .failure(let error) = AppDelegate.transitionAppMode(
+                                        to: BrowserManager.shared.appMode,
+                                        offerVisibilityRecoveryAlert: true
+                                    ) {
+                                        AppLogger.error("Onboarding", error.localizedDescription)
+                                    }
+                                }
                             }
                             .accessibilityIdentifier("settings.backup.replayOnboardingButton")
                         }

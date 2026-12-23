@@ -36,9 +36,11 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
     private var pickerPanel: ChowserPanel?
     private var settingsWindowController: NSWindowController?
     private var pendingReopenWorkItem: DispatchWorkItem?
+    private var pendingStatusItemVisibilityCheck: DispatchWorkItem?
     private var lastURLOpenUptime = -TimeInterval.infinity
 
     private static let deferredReopenDelay: TimeInterval = 0.1
+    private static let statusItemVisibilityCheckDelay: TimeInterval = 0.5
 
     private(set) static weak var shared: AppDelegate?
 
@@ -170,6 +172,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
 
     func applicationWillTerminate(_ notification: Notification) {
         cancelPendingReopen()
+        cancelPendingStatusItemVisibilityCheck()
         let presentationMode = BrowserManager.shared.appMode.rawValue
         AppLogger.recordCriticalLifecycleBreadcrumb(.terminationWillBegin(presentationMode: presentationMode))
         BrowserManager.shared.flushPendingSaves()
@@ -562,7 +565,10 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
     // MARK: - Status Bar
 
     @MainActor
-    static func transitionAppMode(to mode: ChowserAppMode) -> Result<Void, AppModeTransitionError> {
+    static func transitionAppMode(
+        to mode: ChowserAppMode,
+        offerVisibilityRecoveryAlert: Bool = false
+    ) -> Result<Void, AppModeTransitionError> {
         guard let delegate = shared ?? NSApp.delegate as? AppDelegate else {
             AppLogger.recordCriticalLifecycleBreadcrumb(
                 .activationPolicyTransitionDidFail(
@@ -573,11 +579,15 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
             )
             return .failure(.appDelegateUnavailable)
         }
-        return delegate.transitionAppMode(to: mode)
+        return delegate.transitionAppMode(to: mode, offerVisibilityRecoveryAlert: offerVisibilityRecoveryAlert)
     }
 
     @MainActor
-    private func transitionAppMode(to mode: ChowserAppMode) -> Result<Void, AppModeTransitionError> {
+    private func transitionAppMode(
+        to mode: ChowserAppMode,
+        offerVisibilityRecoveryAlert: Bool = false
+    ) -> Result<Void, AppModeTransitionError> {
+        cancelPendingStatusItemVisibilityCheck()
         let manager = BrowserManager.shared
         // Onboarding temporarily forces a regular activation policy before persisting the
         // user's choice, so the live presentation is more authoritative than the preference.
@@ -617,6 +627,9 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
         AppLogger.recordCriticalLifecycleBreadcrumb(
             .activationPolicyTransitionDidComplete(presentationMode: mode.rawValue)
         )
+        if mode == .menuBar {
+            scheduleStatusItemVisibilityCheck(offerRecoveryAlert: offerVisibilityRecoveryAlert)
+        }
         return result
     }
 
@@ -640,15 +653,17 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
                 }
                 return .failure(.statusItemUnavailable)
             }
-            guard setActivationPolicy(.accessory) else {
-                guard setActivationPolicy(.regular) else {
-                    // Keep the new status item as a recovery entry point.
-                    persistMode(.menuBar)
-                    return .failure(.rollbackFailed(.menuBar))
+            if currentMode != .menuBar {
+                guard setActivationPolicy(.accessory) else {
+                    guard setActivationPolicy(.regular) else {
+                        // Keep the new status item as a recovery entry point.
+                        persistMode(.menuBar)
+                        return .failure(.rollbackFailed(.menuBar))
+                    }
+                    removeStatusItem()
+                    persistMode(.app)
+                    return .failure(.activationPolicyRejected(.menuBar))
                 }
-                removeStatusItem()
-                persistMode(.app)
-                return .failure(.activationPolicyRejected(.menuBar))
             }
             persistMode(.menuBar)
 
@@ -662,9 +677,20 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
         return .success(())
     }
 
+    static func isStatusItemReachable(
+        isVisible: Bool,
+        hasButton: Bool,
+        hasScreen: Bool
+    ) -> Bool {
+        isVisible && hasButton && hasScreen
+    }
+
     private func ensureStatusItem() -> Bool {
         if let statusItem, statusItem.button != nil {
-            return true
+            if !statusItem.isVisible {
+                statusItem.isVisible = true
+            }
+            return statusItem.isVisible
         }
 
         removeStatusItem()
@@ -672,6 +698,13 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
         guard let button = newStatusItem.button else {
             NSStatusBar.system.removeStatusItem(newStatusItem)
             AppLogger.error("StatusBar", "Status item creation failed")
+            return false
+        }
+
+        newStatusItem.isVisible = true
+        guard newStatusItem.isVisible else {
+            NSStatusBar.system.removeStatusItem(newStatusItem)
+            AppLogger.error("StatusBar", "Status item could not be made visible")
             return false
         }
 
@@ -691,7 +724,61 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
         return true
     }
 
+    private func scheduleStatusItemVisibilityCheck(offerRecoveryAlert: Bool) {
+        cancelPendingStatusItemVisibilityCheck()
+        guard !AppEnvironment.isUITesting else { return }
+
+        let workItem = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.pendingStatusItemVisibilityCheck = nil
+            guard BrowserManager.shared.appMode == .menuBar,
+                  let statusItem = self.statusItem else { return }
+
+            let button = statusItem.button
+            let isVisible = statusItem.isVisible
+            let hasButton = button != nil
+            let hasScreen = button?.window?.screen != nil
+            guard !Self.isStatusItemReachable(
+                isVisible: isVisible,
+                hasButton: hasButton,
+                hasScreen: hasScreen
+            ) else { return }
+
+            AppLogger.error(
+                "StatusBar",
+                "Status item is not attached to a visible screen after switching to Menu Bar Mode (isVisible=\(isVisible), hasButton=\(hasButton), hasScreen=\(hasScreen))"
+            )
+            AppLogger.recordCriticalLifecycleBreadcrumb(.statusItemVisibilityCheckFailed)
+
+            guard offerRecoveryAlert else { return }
+            self.presentHiddenStatusItemAlert()
+        }
+
+        pendingStatusItemVisibilityCheck = workItem
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.statusItemVisibilityCheckDelay, execute: workItem)
+    }
+
+    private func cancelPendingStatusItemVisibilityCheck() {
+        pendingStatusItemVisibilityCheck?.cancel()
+        pendingStatusItemVisibilityCheck = nil
+    }
+
+    @MainActor
+    private func presentHiddenStatusItemAlert() {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Menu Bar Icon Isn’t Visible"
+        alert.informativeText = "macOS created Chowser’s menu bar item, but it isn’t currently displayed on a screen. On macOS 26 or later, check System Settings → Menu Bar and allow Chowser, or free up space in your menu bar.\n\nIf the icon disappears later, you can open Settings anytime with: open \"chowser://settings\""
+        alert.addButton(withTitle: "Keep in Dock")
+        alert.addButton(withTitle: "Keep Menu Bar Mode")
+        NSApp.activate(ignoringOtherApps: true)
+        if alert.runModal() == .alertFirstButtonReturn {
+            _ = transitionAppMode(to: .app)
+        }
+    }
+
     private func removeStatusItem() {
+        cancelPendingStatusItemVisibilityCheck()
         guard let statusItem else { return }
         statusItem.menu = nil
         NSStatusBar.system.removeStatusItem(statusItem)

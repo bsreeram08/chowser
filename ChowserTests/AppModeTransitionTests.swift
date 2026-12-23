@@ -156,4 +156,57 @@ struct AppModeTransitionTests {
             "persist-menuBar",
         ])
     }
+
+    @Test("Menu Bar transition skips redundant accessory policy call when already in Menu Bar Mode")
+    @MainActor
+    func menuBarTransitionSkipsRedundantAccessoryCall() {
+        var events: [String] = []
+
+        let result = AppDelegate.performAppModeTransition(
+            to: .menuBar,
+            currentMode: .menuBar,
+            ensureStatusItem: { events.append("status-created"); return true },
+            setActivationPolicy: { events.append("policy-\($0.rawValue)"); return true },
+            removeStatusItem: { events.append("status-removed") },
+            persistMode: { events.append("persist-\($0.rawValue)") }
+        )
+
+        if case .failure(let error) = result {
+            Issue.record("Expected success, got \(error)")
+        }
+        #expect(events == ["status-created", "persist-menuBar"])
+    }
+
+    @Test("Unavailable status item while already in Menu Bar Mode rolls back to App Mode")
+    @MainActor
+    func menuBarStatusItemFailureWhileAccessoryRollsBack() {
+        var events: [String] = []
+
+        let result = AppDelegate.performAppModeTransition(
+            to: .menuBar,
+            currentMode: .menuBar,
+            ensureStatusItem: { events.append("status-failed"); return false },
+            setActivationPolicy: { events.append("policy-\($0.rawValue)"); return true },
+            removeStatusItem: { events.append("status-removed") },
+            persistMode: { events.append("persist-\($0.rawValue)") }
+        )
+
+        guard case .failure(.statusItemUnavailable) = result else {
+            Issue.record("Expected statusItemUnavailable")
+            return
+        }
+        #expect(events == [
+            "status-failed",
+            "policy-\(NSApplication.ActivationPolicy.regular.rawValue)",
+            "persist-app",
+        ])
+    }
+
+    @Test("Status item reachability requires visibility, button, and screen attachment")
+    func statusItemReachabilityPredicate() {
+        #expect(AppDelegate.isStatusItemReachable(isVisible: true, hasButton: true, hasScreen: true))
+        #expect(!AppDelegate.isStatusItemReachable(isVisible: false, hasButton: true, hasScreen: true))
+        #expect(!AppDelegate.isStatusItemReachable(isVisible: true, hasButton: false, hasScreen: true))
+        #expect(!AppDelegate.isStatusItemReachable(isVisible: true, hasButton: true, hasScreen: false))
+    }
 }

@@ -102,8 +102,10 @@ struct AppLoggerTests {
             #expect(AppLogger.recordCriticalLifecycleBreadcrumb(
                 .activationPolicyTransitionWillBegin(from: "menu bar", to: "app")
             ))
+            #expect(AppLogger.recordCriticalLifecycleBreadcrumb(.statusItemVisibilityCheckFailed))
             let report = AppLogger.diagnosticsReportText()
             #expect(report.contains("activation-policy-transition-will-begin from=menu-bar to=app"))
+            #expect(report.contains("status-item-visibility-check-failed"))
         }
     }
 
